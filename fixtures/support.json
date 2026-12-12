@@ -1,0 +1,67 @@
+{
+  "docs": [
+    {
+      "id": "account",
+      "text": "Account password reset uses a recovery email. The password reset link expires after fifteen minutes."
+    },
+    {
+      "id": "billing",
+      "text": "Billing invoice receipts appear on the billing page. Contact support for tax invoices."
+    },
+    {
+      "id": "cancellation",
+      "text": "Cancel a subscription from the account billing page. Cancellation takes effect at renewal."
+    },
+    {
+      "id": "deletion",
+      "text": "Data deletion permanently removes exports and saved reports after thirty days."
+    },
+    {
+      "id": "export",
+      "text": "Export saved reports as a CSV from the reports page. Administrators can also export a billing summary."
+    }
+  ],
+  "queries": [
+    {
+      "id": "q1",
+      "question": "Password reset recovery email link",
+      "relevant": [
+        "account"
+      ]
+    },
+    {
+      "id": "q2",
+      "question": "Billing tax invoice receipts",
+      "relevant": [
+        "billing"
+      ]
+    },
+    {
+      "id": "q3",
+      "question": "Cancel subscription renewal",
+      "relevant": [
+        "cancellation"
+      ]
+    },
+    {
+      "id": "q4",
+      "question": "Export CSV saved reports",
+      "relevant": [
+        "export"
+      ]
+    },
+    {
+      "id": "q5",
+      "question": "Saved reports export and deletion",
+      "relevant": [
+        "export",
+        "deletion"
+      ]
+    },
+    {
+      "id": "q6",
+      "question": "What are Neptune's orbital characteristics?",
+      "relevant": []
+    }
+  ]
+}
