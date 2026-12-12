@@ -1,0 +1,27 @@
+name: RAG release gate
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Unit tests
+        run: python -m unittest -v
+      - name: Evaluate release fixture
+        run: |
+          python release_gate.py --json release-report.json > release-report.md
+          status=0
+          python release_gate.py --demo-regression --json release-report-regression.json > release-report-regression.md || status=$?
+          test "$status" -eq 1
+          cat release-report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Save benchmark report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-gate-report
+          path: release-report*.*
