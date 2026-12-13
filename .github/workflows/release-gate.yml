@@ -12,13 +12,65 @@ jobs:
           python-version: '3.12'
       - name: Unit tests
         run: python -m unittest -v
-      - name: Evaluate release fixture
+      - name: Reproduce the portfolio Release Lab
         run: |
-          python release_gate.py --json release-report.json > release-report.md
-          status=0
-          python release_gate.py --demo-regression --json release-report-regression.json > release-report-regression.md || status=$?
-          test "$status" -eq 1
-          cat release-report.md >> "$GITHUB_STEP_SUMMARY"
+          python - <<'PYTHON'
+          import json
+          from pathlib import Path
+          from release_gate import DEFAULT_FIXTURE, fixture_run
+
+          fixture = json.loads(DEFAULT_FIXTURE.read_text(encoding="utf-8"))
+          candidate = fixture_run(fixture, 3, "baseline")
+          # The unanswerable "Neptune" query has no evidence.
+          candidate["q6"]["citations"] = ["account"]
+          Path("unsupported-citation.json").write_text(json.dumps(candidate), encoding="utf-8")
+          PYTHON
+
+          run_case() {
+            local case_name="$1" expected="$2" status=0
+            shift 2
+            python release_gate.py --k 3 "$@" --json "release-report-$case_name.json" \
+              > "release-report-$case_name.md" || status=$?
+            if [[ "$status" != "$expected" ]]; then
+              echo "$case_name: expected exit $expected, got $status" >&2
+              return 1
+            fi
+            {
+              echo "## $case_name (expected exit $expected)"
+              cat "release-report-$case_name.md"
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          run_case unchanged 0
+          run_case alphabetical 1 --demo-regression
+          run_case unsupported-citation 1 --candidate unsupported-citation.json
+          run_case alphabetical-at-20-points 0 --demo-regression --max-drop 0.20
+          run_case unsupported-at-25-points 1 --candidate unsupported-citation.json --max-drop 0.25
+
+          python - <<'PYTHON'
+          import json
+          from pathlib import Path
+
+          def report(name):
+              return json.loads(Path(f"release-report-{name}.json").read_text(encoding="utf-8"))
+
+          keys = ("recall_at_k", "mrr_at_k", "citation_precision", "citation_coverage", "abstention_rate")
+          expected = {
+              "unchanged": (1, 1, 1, 1, 1),
+              "alphabetical": (1, 0.9, 0.8, 0.8, 1),
+              "unsupported-citation": (1, 1, 5 / 6, 1, 0),
+          }
+          for name, values in expected.items():
+              result = report(name)
+              assert result["k"] == 3, name
+              for key, value in zip(keys, values):
+                  assert abs(result["candidate"]["metrics"][key] - value) < 1e-12, (name, key)
+          q4 = report("alphabetical")["candidate"]["queries"]["q4"]
+          assert q4["recall"] == 1 and q4["rr"] == 0.5 and q4["citation_checks"] == [0, 1], q4
+          q6 = report("unsupported-citation")["candidate"]["queries"]["q6"]
+          assert q6["abstained"] is False and q6["citation_checks"] == [0, 1], q6
+          PYTHON
       - name: Save benchmark report
         if: always()
         uses: actions/upload-artifact@v4
