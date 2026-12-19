@@ -2,6 +2,8 @@
 
 An offline CI check that compares two retrieval runs on the same labeled questions. It catches changes that lower retrieval quality or replace supported citations with unsupported ones.
 
+[Try the interactive Release Lab](https://mamanthkondapalli.github.io/#release-lab) to see how a ranking change can return the right document in the top three but cite the wrong one.
+
 ## Try it
 
 Requires Python 3.10+; no packages, accounts, or keys.
@@ -12,7 +14,9 @@ python release_gate.py --json release-report.json
 python release_gate.py --demo-regression
 ```
 
-The third command intentionally exits 1. It sorts retrieved document IDs alphabetically rather than by relevance. The default demo compares the same lexical retrieval method on both sides and exits 0. GitHub Actions runs the tests, the healthy demo, and saves the JSON and Markdown reports.
+The third command intentionally exits 1. It sorts retrieved document IDs alphabetically rather than by relevance. The default demo compares the same lexical retrieval method on both sides and exits 0.
+
+The [passing GitHub Actions run](https://github.com/Mamanthkondapalli/rag-release-gate/actions/runs/49120978005) runs the unit tests and reproduces all three synthetic Lab cases at `--k 3` (the CLI defaults to 2): unchanged retrieval, alphabetical ranking, and an unsupported citation on an unanswerable query. The workflow also checks two tolerance settings and saves the JSON and Markdown reports.
 
 See the [sample blocked-release report](examples/blocked-release.md) for the regression this gate detects.
 
