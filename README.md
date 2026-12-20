@@ -22,22 +22,16 @@ See the [sample blocked-release report](examples/blocked-release.md) for the reg
 
 ## Plug in a RAG system
 
-Replace the synthetic support corpus and labeled questions in `fixtures/support.json` with a representative evaluation set. Export baseline and candidate runs as JSON objects keyed by every query ID. For example, one row looks like this:
-
-```json
-{
-  "q1": {
-    "ranked": ["account", "billing"],
-    "citations": ["account"],
-    "latency_ms": 12.5
-  }
-}
-```
+Start with the complete [baseline](examples/baseline.json) and [candidate](examples/candidate.json) exports for the six synthetic support questions:
 
 ```sh
-python release_gate.py --fixture fixtures/support.json \
-    --baseline baseline.json --candidate candidate.json --json report.json
+python release_gate.py --k 3 --baseline examples/baseline.json \
+    --candidate examples/candidate.json --json report.json
 ```
+
+This intentionally exits `1`. Only q4 changes: the candidate still retrieves the correct document in the top three but cites the wrong one. Synthetic Recall@3 stays at 100% while citation precision and coverage fall from 100% to 80%. To see a passing run, use the baseline file on both sides.
+
+For your own run, pass `--fixture your-fixture.json` and supply both exports. Each JSON object must contain exactly the query IDs in the fixture. List document IDs in retrieval order in `ranked` and list the IDs cited by the answer in `citations`. Use an empty `citations` list to represent abstention. `latency_ms` is optional.
 
 Metrics: Recall@k, reciprocal rank, citation precision, citation coverage across answerable questions, and abstention on unanswerable questions. A citation is credited only if its ID is relevant in the evaluation set and appears in the top-k results. A default per-metric drop greater than five percentage points blocks the release; set `--max-drop` to change that. Exits: `0` pass, `1` regression, `2` invalid input. Latency p95 is informational.
 
