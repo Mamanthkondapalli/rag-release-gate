@@ -1,0 +1,8 @@
+{
+  "q1": {"ranked": ["account"], "citations": ["account"]},
+  "q2": {"ranked": ["billing", "cancellation", "export"], "citations": ["billing"]},
+  "q3": {"ranked": ["cancellation"], "citations": ["cancellation"]},
+  "q4": {"ranked": ["deletion", "export"], "citations": ["deletion"]},
+  "q5": {"ranked": ["deletion", "export"], "citations": ["deletion"]},
+  "q6": {"ranked": [], "citations": []}
+}
