@@ -14,14 +14,41 @@ def terms(text):
     return set(re.findall(r"[a-z0-9]+", text.casefold()))
 
 
+def access_policy(data):
+    """Return per-query document allowlists; opt-in must cover every query."""
+    queries = data["queries"]
+    if not any("allowed_docs" in q for q in queries):
+        return None
+    ids = {doc["id"] for doc in data["docs"]}
+    policy = {}
+    for q in queries:
+        qid = q["id"]
+        allowed = q.get("allowed_docs")
+        if not isinstance(allowed, list) or any(not isinstance(d, str) for d in allowed):
+            raise ValueError(f"{qid}: allowed_docs must be a list of IDs on every query")
+        scope = set(allowed)
+        if len(scope) != len(allowed):
+            raise ValueError(f"{qid}: allowed_docs contains duplicate IDs")
+        if not scope <= ids:
+            raise ValueError(f"{qid}: allowed_docs references unknown document IDs")
+        if not set(q["relevant"]) <= scope:
+            raise ValueError(f"{qid}: relevance labels must be within allowed_docs")
+        policy[qid] = scope
+    return policy
+
+
 def fixture_run(data, k, variant):
     """Generate a deterministic lexical demo run; timing itself can vary."""
     rows = {}
+    policy = access_policy(data)
     for query in data["queries"]:
         start = time.perf_counter_ns()
         words = terms(query["question"])
         scores = [(len(words & terms(doc["text"])), doc["id"]) for doc in data["docs"]]
-        ranked = [doc for score, doc in sorted(scores, key=lambda p: (-p[0], p[1])) if score]
+        ranked = [
+            doc for score, doc in sorted(scores, key=lambda p: (-p[0], p[1]))
+            if score and (policy is None or doc in policy[query["id"]])
+        ]
         if variant == "regressed":
             ranked = sorted(ranked)
         ranked = ranked[:k]
@@ -45,6 +72,8 @@ def score(data, rows, k):
     if any(not gold <= ids for gold in labels.values()):
         raise ValueError("Fixture relevance labels must reference known documents")
 
+    policy = access_policy(data)
+    violations = {}
     per_query = {}
     times = []
     for qid, gold in labels.items():
@@ -57,6 +86,16 @@ def score(data, rows, k):
                 raise ValueError(f"{qid}: duplicate document IDs")
         if not set(ranked) <= ids:
             raise ValueError(f"{qid}: ranking contains an unknown document ID")
+        if policy is not None:
+            # Check the entire export, not just evaluated top-k. Even an
+            # uncited unauthorized document may already have reached context.
+            outside_ranked = [d for d in ranked if d not in policy[qid]]
+            outside_citations = [d for d in citations if d not in policy[qid]]
+            if outside_ranked or outside_citations:
+                violations[qid] = {
+                    "ranked": outside_ranked,
+                    "citations": outside_citations,
+                }
         latency = row.get("latency_ms")
         if latency is not None:
             if isinstance(latency, bool) or not isinstance(latency, (int, float)) or latency < 0 or not math.isfinite(latency):
@@ -85,11 +124,14 @@ def score(data, rows, k):
         "citation_coverage": mean("citation_hit"),
         "abstention_rate": mean("abstained"),
     }
-    return {
+    report = {
         "metrics": metrics,
         "p95_ms": sorted(times)[math.ceil(0.95 * len(times)) - 1] if len(times) == len(rows) else None,
         "queries": per_query,
     }
+    if policy is not None:
+        report["access_violations"] = violations
+    return report
 
 
 def main(argv=None):
@@ -114,6 +156,10 @@ def main(argv=None):
         candidate = score(data, read(args.candidate) if args.candidate else fixture_run(data, args.k, variant), args.k)
         deltas = {key: candidate["metrics"][key] - value for key, value in baseline["metrics"].items()}
         failures = [key for key, delta in deltas.items() if delta < -args.max_drop - 1e-12]
+        if candidate.get("access_violations"):
+            # An absolute safety constraint: never waive this with max-drop,
+            # even when the baseline exhibits the same access violation.
+            failures.append("access_policy")
         report = {"passed": not failures, "k": args.k, "max_drop": args.max_drop, "baseline": baseline,
                   "candidate": candidate, "deltas": deltas, "failures": failures}
         if args.json:
@@ -129,8 +175,15 @@ def main(argv=None):
         print(f"| {key} | {a:.3f} | {b:.3f} | {delta:+.3f} |")
     if baseline["p95_ms"] is not None and candidate["p95_ms"] is not None:
         print(f"\nObserved retrieval p95 (report only): {baseline['p95_ms']:.3f} ms -> {candidate['p95_ms']:.3f} ms")
+    if "access_violations" in candidate:
+        print(f"\nAccess violations (query count): baseline {len(baseline['access_violations'])}, "
+              f"candidate {len(candidate['access_violations'])}")
+        for qid, violation in candidate["access_violations"].items():
+            print(f"- {qid}: unauthorized ranking IDs {violation['ranked']}; "
+                  f"unauthorized citation IDs {violation['citations']}")
     if failures:
-        print("\nRegressions: " + ", ".join(failures))
+        print("\n" + ("Blocking checks: " if "access_policy" in failures else "Regressions: ")
+              + ", ".join(failures))
     return int(bool(failures))
 
 
