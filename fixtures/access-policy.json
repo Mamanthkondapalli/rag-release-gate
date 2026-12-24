@@ -1,0 +1,21 @@
+{
+  "docs": [
+    {"id": "tenant-a", "text": "Tenant A account billing policy."},
+    {"id": "tenant-b", "text": "Tenant B account billing policy."},
+    {"id": "public-help", "text": "Public help and general contact information."}
+  ],
+  "queries": [
+    {
+      "id": "a-billing",
+      "question": "Tenant A account billing policy",
+      "relevant": ["tenant-a"],
+      "allowed_docs": ["tenant-a", "public-help"]
+    },
+    {
+      "id": "a-unknown",
+      "question": "Neptune orbital period",
+      "relevant": [],
+      "allowed_docs": ["tenant-a", "public-help"]
+    }
+  ]
+}
