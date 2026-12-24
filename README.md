@@ -36,3 +36,35 @@ For your own run, pass `--fixture your-fixture.json` and supply both exports. Ea
 Metrics: Recall@k, reciprocal rank, citation precision, citation coverage across answerable questions, and abstention on unanswerable questions. A citation is credited only if its ID is relevant in the evaluation set and appears in the top-k results. A default per-metric drop greater than five percentage points blocks the release; set `--max-drop` to change that. Exits: `0` pass, `1` regression, `2` invalid input. Latency p95 is informational.
 
 The demo uses synthetic documents, lexical retrieval, and the top returned document as a stand-in citation. It does not call a model or measure whether generated statements are entailed by their sources. The fixture is a smoke test, not evidence of production quality.
+
+## Optional document access policy (synthetic example)
+
+For a customer-facing RAG deployment, a quality score alone cannot detect a
+cross-tenant document leak. Add an `allowed_docs` list to **every** fixture
+query to opt in. Relevant IDs must be allowed, and all allowlist IDs must
+exist in the fixture. An empty list is valid for an unanswerable query.
+Omit this field from every query for the original unrestricted benchmark.
+
+```sh
+python release_gate.py --fixture fixtures/access-policy.json --k 1 \
+  --baseline examples/access-baseline.json \
+  --candidate examples/access-candidate.json --max-drop 1 --json access-report.json
+```
+
+The synthetic candidate retrieves a forbidden Tenant B document below top-1
+for a Tenant A question, while its top result and citation remain correct.
+All five quality deltas are zero, but the command exits **1** because the
+candidate violates the explicit access policy. Use the baseline export for
+both runs to reproduce a pass.
+
+The optional policy checks **all exported rankings and citations**, not only
+top-k. JSON reports identify violating query IDs and document IDs in
+`baseline.access_violations` and `candidate.access_violations`. Any candidate
+violation adds `access_policy` to `failures` and blocks release regardless of
+`--max-drop`, even if the baseline had the same violation. A clean candidate
+may pass against a leaking baseline. Invalid policy fixtures exit 2.
+
+This is a deterministic, offline check of exported IDs against supplied
+allowlists. It does not implement authentication, verify whether a live
+retriever enforces access controls, or detect text leakage not represented
+in the export. Use synthetic or non-sensitive IDs in CI artifacts.

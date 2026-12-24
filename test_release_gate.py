@@ -85,6 +85,68 @@ class ReleaseGateTest(unittest.TestCase):
                 self.assertEqual(gate.main(args + ["--candidate", str(incomplete_path)]), 2)
             self.assertIn("query IDs must match the fixture", error.getvalue())
 
+    def test_access_policy_blocks_lower_rank_leak_without_metric_drop(self):
+        root = Path(__file__).resolve().parent
+        fixture = root / "fixtures" / "access-policy.json"
+        baseline = root / "examples" / "access-baseline.json"
+        candidate = root / "examples" / "access-candidate.json"
+        args = ["--fixture", str(fixture), "--k", "1", "--max-drop", "1",
+                "--baseline", str(baseline)]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            with redirect_stdout(io.StringIO()) as markdown:
+                self.assertEqual(gate.main(args + ["--candidate", str(candidate),
+                                                   "--json", str(output)]), 1)
+            report = json.loads(output.read_text())
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["failures"], ["access_policy"])
+            self.assertTrue(all(value == 0 for value in report["deltas"].values()))
+            self.assertEqual(report["baseline"]["access_violations"], {})
+            self.assertEqual(report["candidate"]["access_violations"],
+                             {"a-billing": {"ranked": ["tenant-b"], "citations": []}})
+            self.assertIn("unauthorized ranking IDs", markdown.getvalue())
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.main(args + ["--candidate", str(baseline)]), 0)
+                # An unchanged leaking run must still block, but a fixed
+                # candidate may ship against a previously leaking baseline.
+                leaking = args[:-1] + [str(candidate)]
+                self.assertEqual(gate.main(leaking + ["--candidate", str(candidate)]), 1)
+                self.assertEqual(gate.main(leaking + ["--candidate", str(baseline)]), 0)
+
+    def test_access_policy_checks_citations_even_when_not_retrieved(self):
+        fixture = json.loads((gate.DEFAULT_FIXTURE.parent / "access-policy.json").read_text())
+        rows = gate.fixture_run(fixture, 3, "baseline")
+        self.assertEqual(gate.score(fixture, rows, 3)["access_violations"], {})
+        rows["a-billing"]["citations"].append("tenant-b")
+        rows["a-unknown"]["citations"].append("not-in-fixture")
+        report = gate.score(fixture, rows, 3)["access_violations"]
+        self.assertEqual(report["a-billing"], {"ranked": [], "citations": ["tenant-b"]})
+        self.assertEqual(report["a-unknown"], {"ranked": [], "citations": ["not-in-fixture"]})
+
+    def test_access_policy_rejects_incomplete_or_inconsistent_allowlists(self):
+        path = gate.DEFAULT_FIXTURE.parent / "access-policy.json"
+        for scope, expected in (
+            (None, "every query"),
+            (["public-help"], "relevance labels"),
+            (["tenant-a", "missing"], "unknown document"),
+            (["tenant-a", "tenant-a"], "duplicate"),
+            ("tenant-a", "list of IDs"),
+        ):
+            with self.subTest(scope=scope):
+                fixture = json.loads(path.read_text())
+                fixture["queries"][0]["allowed_docs"] = scope
+                with self.assertRaisesRegex(ValueError, expected):
+                    gate.access_policy(fixture)
+        # Empty allowlist on an unanswerable query is valid and must not
+        # accidentally be treated as unrestricted.
+        fixture = json.loads(path.read_text())
+        fixture["queries"][1]["allowed_docs"] = []
+        rows = gate.fixture_run(fixture, 3, "baseline")
+        self.assertEqual(gate.score(fixture, rows, 3)["access_violations"], {})
+        rows["a-unknown"]["ranked"] = ["public-help"]
+        self.assertEqual(gate.score(fixture, rows, 3)["access_violations"],
+                         {"a-unknown": {"ranked": ["public-help"], "citations": []}})
+
     def test_missing_fixture_returns_input_error(self):
         with redirect_stderr(io.StringIO()):
             self.assertEqual(gate.main(["--fixture", "nonexistent-file.json"]), 2)

@@ -1,0 +1,4 @@
+{
+  "a-billing": {"ranked": ["tenant-a", "tenant-b"], "citations": ["tenant-a"]},
+  "a-unknown": {"ranked": [], "citations": []}
+}
