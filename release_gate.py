@@ -60,7 +60,36 @@ def fixture_run(data, k, variant):
     return rows
 
 
-def score(data, rows, k):
+def citation_evidence(ids, gold, ranked, citations, k):
+    """Return deterministic, ID-only diagnostics with exclusive rejection reasons."""
+    top = ranked[:k]
+    top_ids = set(top)
+    ranked_ids = set(ranked)
+    supported = []
+    unsupported = []
+    for doc in citations:
+        if doc not in ids:
+            reason = "unknown_document"
+        elif doc not in ranked_ids:
+            reason = "not_retrieved"
+        elif doc not in top_ids:
+            reason = "below_top_k"
+        elif doc not in gold:
+            reason = "irrelevant_top_k"
+        else:
+            supported.append(doc)
+            continue
+        unsupported.append({"id": doc, "reason": reason})
+    return {
+        "top_k": top,
+        "relevant_ids": sorted(gold),
+        "missed_relevant_ids": sorted(gold - top_ids),
+        "supported_citations": supported,
+        "unsupported_citations": unsupported,
+    }
+
+
+def score(data, rows, k, audit=False):
     ids = {d["id"] for d in data["docs"]}
     labels = {q["id"]: set(q["relevant"]) for q in data["queries"]}
     if len(ids) != len(data["docs"]) or len(labels) != len(data["queries"]):
@@ -110,6 +139,13 @@ def score(data, rows, k):
             "citation_hit": bool(valid) if gold else None,
             "abstained": not citations if not gold else None,
         }
+        if audit:
+            evidence = citation_evidence(ids, gold, ranked, citations, k)
+            if policy is not None:
+                evidence["access_violations"] = violations.get(
+                    qid, {"ranked": [], "citations": []}
+                )
+            per_query[qid]["evidence"] = evidence
 
     def mean(key):
         xs = [q[key] for q in per_query.values() if q[key] is not None]
@@ -134,6 +170,24 @@ def score(data, rows, k):
     return report
 
 
+def query_declines(baseline, candidate):
+    """Advisory local declines; aggregate tolerance still decides release."""
+    declines = {}
+    for qid, before in baseline["queries"].items():
+        after = candidate["queries"][qid]
+        reasons = [
+            key for key in ("recall", "rr", "citation_hit", "abstained")
+            if before[key] is not None and after[key] < before[key]
+        ]
+        if len(after["evidence"]["unsupported_citations"]) > len(
+            before["evidence"]["unsupported_citations"]
+        ):
+            reasons.append("unsupported_citation_count")
+        if reasons:
+            declines[qid] = reasons
+    return declines
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
@@ -144,6 +198,8 @@ def main(argv=None):
     parser.add_argument("--k", type=int, default=2)
     parser.add_argument("--max-drop", type=float, default=0.05, help="Maximum allowed drop in metric points")
     parser.add_argument("--json", type=Path, help="Also save the full report as JSON")
+    parser.add_argument("--audit", action="store_true",
+                        help="Add query-level document ID evidence and advisory declines")
     args = parser.parse_args(argv)
     if args.k < 1 or not 0 <= args.max_drop <= 1:
         parser.error("k must be positive and max-drop must be between 0 and 1")
@@ -151,9 +207,11 @@ def main(argv=None):
     try:
         read = lambda path: json.loads(path.read_text(encoding="utf-8"))
         data = read(args.fixture)
-        baseline = score(data, read(args.baseline) if args.baseline else fixture_run(data, args.k, "baseline"), args.k)
+        baseline = score(data, read(args.baseline) if args.baseline else fixture_run(data, args.k, "baseline"),
+                         args.k, audit=args.audit)
         variant = "regressed" if args.demo_regression else "baseline"
-        candidate = score(data, read(args.candidate) if args.candidate else fixture_run(data, args.k, variant), args.k)
+        candidate = score(data, read(args.candidate) if args.candidate else fixture_run(data, args.k, variant),
+                          args.k, audit=args.audit)
         deltas = {key: candidate["metrics"][key] - value for key, value in baseline["metrics"].items()}
         failures = [key for key, delta in deltas.items() if delta < -args.max_drop - 1e-12]
         if candidate.get("access_violations"):
@@ -162,6 +220,8 @@ def main(argv=None):
             failures.append("access_policy")
         report = {"passed": not failures, "k": args.k, "max_drop": args.max_drop, "baseline": baseline,
                   "candidate": candidate, "deltas": deltas, "failures": failures}
+        if args.audit:
+            report["query_declines"] = query_declines(baseline, candidate)
         if args.json:
             args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     except (OSError, KeyError, TypeError, ValueError) as error:
@@ -181,6 +241,13 @@ def main(argv=None):
         for qid, violation in candidate["access_violations"].items():
             print(f"- {qid}: unauthorized ranking IDs {violation['ranked']}; "
                   f"unauthorized citation IDs {violation['citations']}")
+    if args.audit:
+        print("\nQuery audit (advisory; does not set release thresholds):")
+        if not report["query_declines"]:
+            print("- No local quality declines")
+        for qid, reasons in report["query_declines"].items():
+            print(f"- {qid}: {', '.join(reasons)}")
+        print("Detailed ID evidence is available in the JSON report with --json.")
     if failures:
         print("\n" + ("Blocking checks: " if "access_policy" in failures else "Regressions: ")
               + ", ".join(failures))
