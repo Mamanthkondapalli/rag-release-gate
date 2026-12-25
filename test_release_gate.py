@@ -147,6 +147,87 @@ class ReleaseGateTest(unittest.TestCase):
         self.assertEqual(gate.score(fixture, rows, 3)["access_violations"],
                          {"a-unknown": {"ranked": ["public-help"], "citations": []}})
 
+    def test_audit_explains_q4_regression_and_preserves_release_semantics(self):
+        root = Path(__file__).resolve().parent
+        args = ["--k", "3", "--baseline", str(root / "examples/baseline.json"),
+                "--candidate", str(root / "examples/candidate.json")]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.main(args + ["--json", str(path)]), 1)
+                default = json.loads(path.read_text())
+            with redirect_stdout(io.StringIO()) as markdown:
+                self.assertEqual(gate.main(args + ["--audit", "--json", str(path)]), 1)
+            audit = json.loads(path.read_text())
+            self.assertNotIn("query_declines", default)
+            self.assertEqual(audit["query_declines"], {
+                "q4": ["rr", "citation_hit", "unsupported_citation_count"]
+            })
+            before = audit["baseline"]["queries"]["q4"]["evidence"]
+            after = audit["candidate"]["queries"]["q4"]["evidence"]
+            self.assertEqual(before["top_k"], ["export", "deletion"])
+            self.assertEqual(after["top_k"], ["deletion", "export"])
+            self.assertEqual(after["relevant_ids"], ["export"])
+            self.assertEqual(after["missed_relevant_ids"], [])
+            self.assertEqual(before["supported_citations"], ["export"])
+            self.assertEqual(after["supported_citations"], [])
+            self.assertEqual(after["unsupported_citations"],
+                             [{"id": "deletion", "reason": "irrelevant_top_k"}])
+            self.assertIn("q4: rr, citation_hit, unsupported_citation_count", markdown.getvalue())
+            # No existing JSON key/value changes after the additive evidence
+            # is removed (external runs omit timing and are deterministic).
+            audit.pop("query_declines")
+            for run in ("baseline", "candidate"):
+                for query in audit[run]["queries"].values():
+                    query.pop("evidence")
+            self.assertEqual(audit, default)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.main(args + ["--audit", "--max-drop", "1"]), 0)
+
+    def test_audit_distinguishes_citation_failure_causes_and_missed_labels(self):
+        rows = gate.fixture_run(self.data, 3, "baseline")
+        rows["q4"] = {
+            "ranked": ["deletion", "export"],
+            "citations": ["missing", "billing", "export", "deletion"],
+        }
+        evidence = gate.score(self.data, rows, 1, audit=True)["queries"]["q4"]["evidence"]
+        self.assertEqual(evidence["missed_relevant_ids"], ["export"])
+        self.assertEqual(evidence["unsupported_citations"], [
+            {"id": "missing", "reason": "unknown_document"},
+            {"id": "billing", "reason": "not_retrieved"},
+            {"id": "export", "reason": "below_top_k"},
+            {"id": "deletion", "reason": "irrelevant_top_k"},
+        ])
+        self.assertEqual(evidence["supported_citations"], [])
+
+    def test_audit_clean_and_access_policy_reports(self):
+        root = Path(__file__).resolve().parent
+        fixture = root / "fixtures/access-policy.json"
+        baseline = root / "examples/access-baseline.json"
+        candidate = root / "examples/access-candidate.json"
+        args = ["--fixture", str(fixture), "--k", "1", "--max-drop", "1",
+                "--baseline", str(baseline), "--audit"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.main(args + ["--candidate", str(baseline),
+                                                   "--json", str(path)]), 0)
+                clean = json.loads(path.read_text())
+                self.assertEqual(clean["query_declines"], {})
+                self.assertEqual(gate.main(args + ["--candidate", str(candidate),
+                                                   "--json", str(path)]), 1)
+            report = json.loads(path.read_text())
+            self.assertEqual(report["query_declines"], {})
+            self.assertEqual(report["failures"], ["access_policy"])
+            self.assertEqual(report["candidate"]["queries"]["a-billing"]["evidence"]
+                             ["access_violations"], {
+                                 "ranked": ["tenant-b"], "citations": []
+                             })
+            # Report is ID-only, not fixture question/document content.
+            raw = path.read_text()
+            self.assertNotIn("Tenant A account billing policy", raw)
+            self.assertNotIn("Neptune orbital period", raw)
+
     def test_missing_fixture_returns_input_error(self):
         with redirect_stderr(io.StringIO()):
             self.assertEqual(gate.main(["--fixture", "nonexistent-file.json"]), 2)

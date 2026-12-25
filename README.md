@@ -68,3 +68,36 @@ This is a deterministic, offline check of exported IDs against supplied
 allowlists. It does not implement authentication, verify whether a live
 retriever enforces access controls, or detect text leakage not represented
 in the export. Use synthetic or non-sensitive IDs in CI artifacts.
+
+## Diagnose a blocked release
+
+Add `--audit` to a comparison to surface query-level evidence instead of
+investigating aggregate metrics alone:
+
+```sh
+python release_gate.py --k 3 --baseline examples/baseline.json \
+    --candidate examples/candidate.json --audit --json audit-report.json
+```
+
+The documented synthetic regression exits **1**. The audit identifies q4:
+the expected `export` document fell from rank 1 to 2, and the answer cited
+`deletion` instead. All relevant IDs still appear in top-3.
+
+With `--audit`, each run's query result gains `evidence`: top-k retrieval
+order, relevant and missed relevant IDs, supported citations and unsupported
+citations with one reason per ID. Reasons are checked in order: unknown
+document, known but not retrieved, retrieved below k, or irrelevant within
+top-k. For policy fixtures it also includes that query's unauthorized ranked
+or cited IDs (including rankings beyond k).
+
+The top-level `query_declines` flags lower per-query recall, reciprocal rank
+(`rr`), lost citation hit or abstention, or an increased count of unsupported
+citations. These are advisory signals, not extra release thresholds. A
+candidate can pass aggregate tolerance despite a local decline, but an
+access-policy violation still blocks as before. No audit flag means no
+additional JSON fields or output. Gate exits and comparison metrics do not
+change with the flag.
+
+Audit retains IDs only, never raw question or document text. Use opaque,
+non-sensitive IDs and treat exported reports as potentially sensitive;
+the audit does not judge claim entailment or implement live authorization.
